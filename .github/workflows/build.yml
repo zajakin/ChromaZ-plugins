@@ -1,0 +1,187 @@
+name: Build ChromaZ plugins
+
+# Builds minimap2, Bowtie 2 and Primer3 from the sources pinned in versions.env for Windows, Linux
+# and macOS. A tag (for example 2026.12) makes a draft release with all packages, their source archives
+# and plugins.json; once the draft is published, ChromaZ offers the packages in Tools > External Tools.
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ '20*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Relative to the checkout (git ignores it): the same path inside and outside the Debian container.
+  WORK: work
+
+jobs:
+  linux:
+    # The oldest supported Ubuntu, as the portable ChromaZ: the programs need only its glibc or newer.
+    runs-on: ubuntu-22.04
+    steps:
+    - uses: actions/checkout@v5
+    - name: Tools
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential zlib1g-dev
+    - name: Sources
+      run: scripts/fetch-sources.sh "$WORK"
+    - name: Build
+      run: scripts/build.sh linux-x86_64 "$WORK"
+    - name: Smoke test
+      run: scripts/smoke-test.sh "$WORK/stage/linux-x86_64"
+    - name: Pack
+      run: scripts/pack.sh linux-x86_64 "$WORK" "${{ github.ref_name }}"
+    - uses: actions/upload-artifact@v7
+      with:
+        name: dist-linux
+        path: ${{ env.WORK }}/dist/*
+    - uses: actions/upload-artifact@v7
+      with:
+        name: sources
+        path: ${{ env.WORK }}/sources/*
+
+  windows-build:
+    # Cross build with mingw-w64: the same compilers every time, no MSYS2 on the runner.
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+    - name: Tools
+      run: |
+        apt-get update
+        apt-get install -y --no-install-recommends build-essential mingw-w64 libz-mingw-w64-dev \
+          zip curl git ca-certificates python3
+    - uses: actions/checkout@v5
+    - name: Sources
+      run: scripts/fetch-sources.sh "$WORK"
+    - name: Build
+      run: scripts/build.sh windows-x86_64 "$WORK"
+    - name: Pack
+      run: scripts/pack.sh windows-x86_64 "$WORK" "${{ github.ref_name }}"
+    - uses: actions/upload-artifact@v7
+      with:
+        name: dist-windows
+        path: ${{ env.WORK }}/dist/*
+
+  windows-test:
+    # The packages on a real Windows: unpacked by the system tar.exe, as ChromaZ does.
+    needs: windows-build
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/download-artifact@v8
+      with:
+        name: dist-windows
+        path: dist
+    - name: Unpack with the Windows tar
+      run: |
+        mkdir plugins
+        for z in dist/*.zip; do /c/Windows/System32/tar.exe -x -f "$z" -C plugins; done
+        ls -R plugins | head -40
+    - name: Smoke test
+      run: scripts/smoke-test.sh plugins
+
+  macos:
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+    - uses: actions/checkout@v5
+    - name: Sources
+      run: scripts/fetch-sources.sh "$WORK"
+    - name: Build
+      run: scripts/build.sh macos-${{ matrix.arch }} "$WORK"
+    - name: Smoke test
+      run: scripts/smoke-test.sh "$WORK/stage/macos-${{ matrix.arch }}"
+    # tar keeps the executable bits, which the artifact zip would lose.
+    - name: Keep
+      run: tar -C "$WORK/stage" -cf stage-macos-${{ matrix.arch }}.tar macos-${{ matrix.arch }}
+    - uses: actions/upload-artifact@v7
+      with:
+        name: stage-macos-${{ matrix.arch }}
+        path: stage-macos-${{ matrix.arch }}.tar
+
+  macos-universal:
+    needs: macos
+    runs-on: macos-15
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/download-artifact@v8
+      with:
+        pattern: stage-macos-*
+        merge-multiple: true
+    - name: Sources (licence files)
+      run: scripts/fetch-sources.sh "$WORK"
+    - name: Universal programs
+      run: |
+        mkdir -p "$WORK/stage"
+        for a in arm64 x86_64; do tar -C "$WORK/stage" -xf stage-macos-$a.tar; done
+        scripts/merge-macos.sh "$WORK"
+    - name: Smoke test (arm64 natively, x86_64 under Rosetta when present)
+      run: |
+        scripts/smoke-test.sh "$WORK/stage/macos-universal"
+        if arch -x86_64 /usr/bin/true 2>/dev/null; then
+          arch -x86_64 /bin/bash scripts/smoke-test.sh "$WORK/stage/macos-universal"
+        fi
+    - name: Pack
+      run: scripts/pack.sh macos-universal "$WORK" "${{ github.ref_name }}"
+    - uses: actions/upload-artifact@v7
+      with:
+        name: dist-macos
+        path: ${{ env.WORK }}/dist/*
+
+  manifest:
+    needs: [linux, windows-test, windows-build, macos-universal]
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/download-artifact@v8
+      with:
+        pattern: dist-*
+        path: dist
+        merge-multiple: true
+    - uses: actions/download-artifact@v8
+      with:
+        name: sources
+        path: dist
+    - name: plugins.json and checksums
+      run: |
+        scripts/make-manifest.py dist "${{ github.ref_name }}" > dist/plugins.json
+        cat dist/plugins.json
+        (cd dist && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+    - uses: actions/upload-artifact@v7
+      with:
+        name: release
+        path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: manifest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: release
+        path: dist
+    - name: Draft release
+      uses: softprops/action-gh-release@v3
+      with:
+        draft: true
+        files: dist/*
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

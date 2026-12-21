@@ -66,3 +66,9 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+.Rproj.user
+*.Rproj
+
+
+# Build folder of the scripts (scripts/*.sh <target> work)
+work/
