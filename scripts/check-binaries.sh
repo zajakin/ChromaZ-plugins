@@ -35,7 +35,9 @@ windows-*)
 macos-*)
   for f in "$dir"/minimap2/minimap2 "$dir"/primer3/primer3_core "$dir"/bowtie2/bowtie2-*; do
     echo "$(basename "$f"): $(lipo -archs "$f")"
-    for l in $(otool -L "$f" | tail -n +2 | awk '{print $1}'); do
+    # otool -L: a header line per architecture ("<file> (architecture arm64):" for a universal file),
+    # the libraries on the lines that start with a tab.
+    for l in $(otool -L "$f" | awk '/^\t/ {print $1}'); do
       case "$l" in
         /usr/lib/*|/System/Library/*) ;;
         *) echo "  not allowed: $l" >&2; bad=1 ;;
