@@ -49,9 +49,9 @@ scripts/pack.sh linux-x86_64 work local
 ## Making a release
 
 1. Change the versions and checksums in `versions.env` if a program has a new version.
-2. Push a tag named after the date, for example `2026.12`. The workflow makes a draft release.
-3. Publish the draft. ChromaZ reads `releases/latest/download/plugins.json`, so it offers the new
-   packages at once.
+2. Push a tag named after the date, for example `2026.12`. When all builds pass their smoke tests, the
+   workflow publishes the release. ChromaZ reads `releases/latest/download/plugins.json`, so it offers
+   the new packages at once.
 
 ## Licences
 
